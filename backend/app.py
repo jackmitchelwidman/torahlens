@@ -20,6 +20,25 @@ SEFARIA_API_URL = "https://www.sefaria.org/api/texts"
 REQUEST_TIMEOUT = 30
 SEFARIA_HEADERS = {"User-Agent": "TorahDeep/1.0 (+https://github.com/jackmitchelwidman/torahlens)"}
 
+# OpenAI retires model names (gpt-3.5-turbo stopped answering in Nov 2026 and broke the commentary).
+# The models are tried in order: if OpenAI says a name is gone, the next one is used.
+# Set OPENAI_MODELS (comma-separated) on the service to change the list without a code change.
+OPENAI_MODELS = [m.strip() for m in os.getenv("OPENAI_MODELS", "gpt-4.1-mini,gpt-4o-mini,gpt-4.1").split(",") if m.strip()]
+
+def ask_model(prompt, temperature):
+    """Send the prompt to the first model in OPENAI_MODELS that OpenAI still serves."""
+    last_error = None
+    for model in OPENAI_MODELS:
+        try:
+            llm = ChatOpenAI(model=model, openai_api_key=os.getenv("OPENAI_API_KEY"), temperature=temperature)
+            return llm.predict(prompt)
+        except Exception as e:
+            if "model_not_found" not in str(e) and "deprecated" not in str(e):
+                raise
+            print(f"Model {model} is no longer served by OpenAI, trying the next one: {e}")
+            last_error = e
+    raise last_error
+
 def clean_segments(text):
     """Turn Sefaria text (str or nested list) into a flat list of clean verse strings."""
     if isinstance(text, str):
@@ -132,12 +151,7 @@ Citation:"""
 
 def resolve_with_ai(phrase):
     """Ask the model to turn a free-text phrase into a Sefaria citation, or None."""
-    llm = ChatOpenAI(
-        model="gpt-4o-mini",
-        openai_api_key=os.getenv("OPENAI_API_KEY"),
-        temperature=0,
-    )
-    answer = llm.predict(RESOLVE_PROMPT.format(phrase=phrase)).strip().strip('"').strip('.')
+    answer = ask_model(RESOLVE_PROMPT.format(phrase=phrase), 0).strip().strip('"').strip('.')
     answer = answer.replace('\u2013', '-').replace('\u2014', '-')
     print(f"AI resolved {phrase!r} -> {answer!r}")
     if not answer or answer.upper() == "UNKNOWN":
@@ -309,18 +323,11 @@ def get_ai_commentary():
         if not passage_text:
             return jsonify({"error": "No text found for this passage"}), 404
 
-        # Initialize OpenAI
-        llm = ChatOpenAI(
-            model="gpt-3.5-turbo",
-            openai_api_key=os.getenv("OPENAI_API_KEY"),
-            temperature=0.7
-        )
-
         # Get the prompt and generate commentary
         prompt_template = FIXED_PROMPTS[perspective]
         prompt = PromptTemplate(input_variables=["passage"], template=prompt_template)
         formatted_prompt = prompt.format(passage=passage_text)
-        commentary = llm.predict(formatted_prompt)
+        commentary = ask_model(formatted_prompt, 0.7)
 
         print(f"Successfully generated {perspective} commentary")
         return jsonify({
